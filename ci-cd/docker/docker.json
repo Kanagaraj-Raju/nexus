@@ -1,0 +1,15 @@
+{
+  "_comment": "Drop into /etc/docker/daemon.json on the demo machine, then `systemctl restart docker`. Required because the demo TLS cert is self-signed.",
+  "insecure-registries": [
+    "docker.demo.local",
+    "nexus.demo.local"
+  ],
+  "registry-mirrors": [
+    "https://docker.demo.local"
+  ],
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}

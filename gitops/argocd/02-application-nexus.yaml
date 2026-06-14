@@ -1,0 +1,50 @@
+---
+# Nexus Repository — delivered via ArgoCD using the umbrella Helm chart at gitops/helm/nexus.
+# Replace 'repoURL' with your own Git repository on demo day.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nexus
+  namespace: argocd
+  annotations:
+    # Show drift as the very first reconciliation issue — sets a serious tone.
+    argocd.argoproj.io/manifest-generate-paths: .
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: platform
+  source:
+    repoURL: "https://github.com/your-org/infra-gitops.git"
+    targetRevision: main
+    path: gitops/helm/nexus
+    helm:
+      releaseName: nexus
+      valueFiles:
+        - values.yaml
+      # Use values-prod.yaml in the production Application instance, not here.
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nexus
+  syncPolicy:
+    automated:
+      prune: true        # remove resources deleted from Git
+      selfHeal: true     # revert hand-edits — drift detection in action
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+      - ServerSideApply=true
+      - PrunePropagationPolicy=foreground
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m
+  revisionHistoryLimit: 10
+  ignoreDifferences:
+    # Sonatype chart bumps these at runtime — silence the noise.
+    - group: apps
+      kind: StatefulSet
+      jsonPointers:
+        - /spec/volumeClaimTemplates

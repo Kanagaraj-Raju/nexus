@@ -1,0 +1,97 @@
+// Jenkins declarative pipeline — equivalent of the GitHub Actions workflow.
+// Credentials are configured in Jenkins as Username/Password under id 'nexus-creds'.
+pipeline {
+  agent any
+
+  environment {
+    NEXUS_HOST  = 'nexus.demo.local'
+    DOCKER_HOST = 'docker.demo.local'
+    IMAGE       = "${DOCKER_HOST}/myapp"
+    CHART_DIR   = 'helm/myapp'
+  }
+
+  options {
+    timestamps()
+    ansiColor('xterm')
+    timeout(time: 30, unit: 'MINUTES')
+    buildDiscarder(logRotator(numToKeepStr: '20'))
+  }
+
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+
+    stage('Build & test (Maven via Nexus)') {
+      steps {
+        configFileProvider([configFile(fileId: 'maven-settings-nexus', variable: 'MVN_SETTINGS')]) {
+          sh 'mvn -B -s "$MVN_SETTINGS" clean verify org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom'
+        }
+      }
+      post {
+        always {
+          junit 'target/surefire-reports/*.xml'
+          archiveArtifacts artifacts: 'target/*.jar, target/*.cyclonedx.json', fingerprint: true
+        }
+      }
+    }
+
+    stage('Deploy to Nexus (Maven)') {
+      when { branch 'main' }
+      steps {
+        configFileProvider([configFile(fileId: 'maven-settings-nexus', variable: 'MVN_SETTINGS')]) {
+          sh 'mvn -B -s "$MVN_SETTINGS" -DskipTests deploy'
+        }
+      }
+    }
+
+    stage('Build & push Docker image') {
+      steps {
+        script {
+          def shortSha = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+          env.IMAGE_TAG = shortSha
+        }
+        withCredentials([usernamePassword(credentialsId: 'nexus-creds',
+                                          usernameVariable: 'NEXUS_USER',
+                                          passwordVariable: 'NEXUS_PASS')]) {
+          sh '''
+            echo "$NEXUS_PASS" | docker login "$DOCKER_HOST" -u "$NEXUS_USER" --password-stdin
+            docker buildx build \
+              --tag "$IMAGE:$IMAGE_TAG" \
+              --tag "$IMAGE:latest" \
+              --provenance=true \
+              --sbom=true \
+              --push .
+          '''
+        }
+      }
+    }
+
+    stage('Package & push Helm chart') {
+      steps {
+        sh '''
+          yq -i '.appVersion = strenv(IMAGE_TAG)' "$CHART_DIR/Chart.yaml"
+          yq -i '.image.tag = strenv(IMAGE_TAG)' "$CHART_DIR/values.yaml"
+          helm package "$CHART_DIR" -d dist/
+        '''
+        withCredentials([usernamePassword(credentialsId: 'nexus-creds',
+                                          usernameVariable: 'NEXUS_USER',
+                                          passwordVariable: 'NEXUS_PASS')]) {
+          sh '''
+            for f in dist/*.tgz; do
+              curl -fsS -u "$NEXUS_USER:$NEXUS_PASS" \
+                --upload-file "$f" \
+                "https://$NEXUS_HOST/repository/helm-hosted/$(basename "$f")"
+            done
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    failure {
+      echo 'Build failed — check Nexus connectivity, credentials, and PVC capacity.'
+    }
+  }
+}

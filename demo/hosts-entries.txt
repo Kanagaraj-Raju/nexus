@@ -1,0 +1,7 @@
+# Add these lines to your hosts file so the demo URLs resolve to the kind cluster.
+# Windows:  C:\Windows\System32\drivers\etc\hosts   (run editor as Administrator)
+# macOS / Linux: /etc/hosts                         (sudo required)
+
+127.0.0.1   nexus.demo.local
+127.0.0.1   docker.demo.local
+127.0.0.1   argocd.demo.local

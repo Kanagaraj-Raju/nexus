@@ -1,0 +1,18 @@
+image:
+  # Pulled from the Nexus docker-group via the in-cluster service name.
+  # This proves the cluster does not need internet to pull the image.
+  repository: docker.demo.local/demo/hello
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    cpu: 100m
+    memory: 64Mi
+
+

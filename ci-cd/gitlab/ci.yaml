@@ -1,0 +1,91 @@
+# GitLab CI — equivalent of the GitHub Actions workflow.
+# Credentials are configured as masked variables: NEXUS_USER, NEXUS_PASS, GITOPS_TOKEN.
+
+variables:
+  NEXUS_HOST: nexus.demo.local
+  DOCKER_HOST: docker.demo.local
+  IMAGE: docker.demo.local/myapp
+  CHART_DIR: helm/myapp
+  MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
+
+stages:
+  - test
+  - build
+  - publish
+
+cache:
+  key: maven-cache
+  paths:
+    - .m2/repository
+
+# ------------------------------------------------------------------
+# 1. Build & test, deps from Nexus group
+# ------------------------------------------------------------------
+maven:test:
+  stage: test
+  image: maven:3.9-eclipse-temurin-21
+  before_script:
+    - mkdir -p ~/.m2 && envsubst < ci-cd/maven/settings.xml > ~/.m2/settings.xml
+  script:
+    - mvn -B -s ~/.m2/settings.xml clean verify org.cyclonedx:cyclonedx-maven-plugin:makeAggregateBom
+  artifacts:
+    when: always
+    reports:
+      junit: target/surefire-reports/TEST-*.xml
+    paths:
+      - target/*.jar
+      - target/*.cyclonedx.json
+
+# ------------------------------------------------------------------
+# 2. Deploy Maven artifact to Nexus
+# ------------------------------------------------------------------
+maven:deploy:
+  stage: publish
+  image: maven:3.9-eclipse-temurin-21
+  needs: ["maven:test"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  before_script:
+    - mkdir -p ~/.m2 && envsubst < ci-cd/maven/settings.xml > ~/.m2/settings.xml
+  script:
+    - mvn -B -s ~/.m2/settings.xml -DskipTests deploy
+
+# ------------------------------------------------------------------
+# 3. Build & push Docker image to Nexus docker-hosted
+# ------------------------------------------------------------------
+docker:publish:
+  stage: publish
+  image: docker:27
+  services:
+    - docker:27-dind
+  needs: ["maven:test"]
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  before_script:
+    - echo "$NEXUS_PASS" | docker login "$DOCKER_HOST" -u "$NEXUS_USER" --password-stdin
+  script:
+    - export TAG="${CI_COMMIT_SHORT_SHA}"
+    - docker buildx create --use
+    - docker buildx build --tag "$IMAGE:$TAG" --tag "$IMAGE:latest" --provenance=true --sbom=true --push .
+
+# ------------------------------------------------------------------
+# 4. Package & push Helm chart to Nexus helm-hosted
+# ------------------------------------------------------------------
+helm:publish:
+  stage: publish
+  image: alpine/helm:3.15.4
+  needs: ["docker:publish"]
+  before_script:
+    - apk add --no-cache curl yq
+  script:
+    - export TAG="${CI_COMMIT_SHORT_SHA}"
+    - yq -i '.appVersion = strenv(TAG)' "$CHART_DIR/Chart.yaml"
+    - yq -i '.image.tag = strenv(TAG)' "$CHART_DIR/values.yaml"
+    - helm package "$CHART_DIR" -d dist/
+    - |
+      for f in dist/*.tgz; do
+        curl -fsS -u "$NEXUS_USER:$NEXUS_PASS" \
+          --upload-file "$f" \
+          "https://$NEXUS_HOST/repository/helm-hosted/$(basename "$f")"
+      done
+

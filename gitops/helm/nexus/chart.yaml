@@ -1,0 +1,6 @@
+apiVersion: v2
+name: nexus
+description: A custom Helm chart deploying the raw Sonatype Nexus 3 Docker image.
+type: application
+version: 0.1.0
+appVersion: "3.93.0"

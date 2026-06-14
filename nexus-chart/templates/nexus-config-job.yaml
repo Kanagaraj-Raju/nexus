@@ -1,0 +1,116 @@
+{{- if .Values.seed.enabled }}
+---
+# ConfigMap holds the curl-based seed script. Idempotent: each repo create
+# is wrapped in an existence check so re-running the Job is safe.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexus-seed-script
+  labels:
+    app.kubernetes.io/name: nexus
+    app.kubernetes.io/component: seed
+data:
+  seed.sh: |
+    #!/bin/sh
+    set -eu
+    NX="${NEXUS_URL:-http://nexus-nexus-repository-manager:8081}"
+    USER="${NEXUS_USER:-admin}"
+    PASS="${NEXUS_PASS:?NEXUS_PASS env var must be set}"
+
+    echo "Waiting for Nexus REST to come online..."
+    for i in $(seq 1 60); do
+      if curl -fsS -u "$USER:$PASS" "$NX/service/rest/v1/status/writable" >/dev/null 2>&1; then
+        echo "Nexus is up."
+        break
+      fi
+      sleep 5
+    done
+
+    create_repo() {
+      local NAME="$1" PAYLOAD="$2" KIND="$3"
+      if curl -fsS -u "$USER:$PASS" "$NX/service/rest/v1/repositories/$NAME" >/dev/null 2>&1; then
+        echo "Repo $NAME already exists, skipping."
+        return
+      fi
+      echo "Creating repo $NAME ($KIND)..."
+      echo "$PAYLOAD" | curl -fsS -u "$USER:$PASS" \
+        -H 'Content-Type: application/json' \
+        -X POST "$NX/service/rest/v1/repositories/$KIND" \
+        --data-binary @-
+    }
+
+    # ---- Maven ----
+    create_repo "maven-releases" '{"name":"maven-releases","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW_ONCE"},"maven":{"versionPolicy":"RELEASE","layoutPolicy":"STRICT","contentDisposition":"INLINE"}}' "maven/hosted"
+    create_repo "maven-snapshots" '{"name":"maven-snapshots","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW"},"maven":{"versionPolicy":"SNAPSHOT","layoutPolicy":"STRICT","contentDisposition":"INLINE"}}' "maven/hosted"
+    create_repo "maven-central" '{"name":"maven-central","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},"proxy":{"remoteUrl":"https://repo1.maven.org/maven2/","contentMaxAge":-1,"metadataMaxAge":1440},"negativeCache":{"enabled":true,"timeToLive":1440},"httpClient":{"blocked":false,"autoBlock":true},"maven":{"versionPolicy":"RELEASE","layoutPolicy":"STRICT","contentDisposition":"INLINE"}}' "maven/proxy"
+    create_repo "maven-public" '{"name":"maven-public","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},"group":{"memberNames":["maven-releases","maven-snapshots","maven-central"]}}' "maven/group"
+
+    # ---- Docker ----
+    create_repo "docker-hosted" '{"name":"docker-hosted","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW_ONCE"},"docker":{"v1Enabled":false,"forceBasicAuth":true,"httpPort":8082}}' "docker/hosted"
+    create_repo "docker-hub" '{"name":"docker-hub","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},"proxy":{"remoteUrl":"https://registry-1.docker.io","contentMaxAge":1440,"metadataMaxAge":1440},"negativeCache":{"enabled":true,"timeToLive":1440},"httpClient":{"blocked":false,"autoBlock":true},"dockerProxy":{"indexType":"HUB"},"docker":{"v1Enabled":false,"forceBasicAuth":true}}' "docker/proxy"
+    create_repo "docker-group" '{"name":"docker-group","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},"docker":{"v1Enabled":false,"forceBasicAuth":true,"httpPort":8083},"group":{"memberNames":["docker-hosted","docker-hub"]}}' "docker/group"
+
+    # ---- Helm ----
+    create_repo "helm-hosted" '{"name":"helm-hosted","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW"}}' "helm/hosted"
+
+    # ---- npm ----
+    create_repo "npm-hosted" '{"name":"npm-hosted","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW_ONCE"}}' "npm/hosted"
+    create_repo "npm-proxy" '{"name":"npm-proxy","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},"proxy":{"remoteUrl":"https://registry.npmjs.org","contentMaxAge":1440,"metadataMaxAge":1440},"negativeCache":{"enabled":true,"timeToLive":1440},"httpClient":{"blocked":false,"autoBlock":true}}' "npm/proxy"
+    create_repo "npm-group" '{"name":"npm-group","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},"group":{"memberNames":["npm-hosted","npm-proxy"]}}' "npm/group"
+
+    # ---- PyPI ----
+    create_repo "pypi-proxy" '{"name":"pypi-proxy","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true},"proxy":{"remoteUrl":"https://pypi.org","contentMaxAge":1440,"metadataMaxAge":1440},"negativeCache":{"enabled":true,"timeToLive":1440},"httpClient":{"blocked":false,"autoBlock":true}}' "pypi/proxy"
+
+    # ---- Raw (generic) ----
+    create_repo "raw-hosted" '{"name":"raw-hosted","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":false,"writePolicy":"ALLOW"},"raw":{"contentDisposition":"ATTACHMENT"}}' "raw/hosted"
+
+    echo "Enabling realms..."
+    curl -fsS -u "$USER:$PASS" -H 'Content-Type: application/json' \
+      -X PUT "$NX/service/rest/v1/security/realms/active" \
+      --data '["NexusAuthenticatingRealm","DockerToken"]'
+
+    echo "Seed complete."
+
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nexus-seed
+  labels:
+    app.kubernetes.io/name: nexus
+    app.kubernetes.io/component: seed
+  annotations:
+    # Re-run on every chart upgrade — script is idempotent.
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      name: nexus-seed
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: seed
+          image: {{ .Values.seed.image | quote }}
+          command: ["/bin/sh", "/scripts/seed.sh"]
+          env:
+            - name: NEXUS_URL
+              value: "http://nexus-nexus-repository-manager:8081"
+            - name: NEXUS_USER
+              value: "admin"
+            - name: NEXUS_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secret  # auto-created by Sonatype chart on first install
+                  key: nexus-admin-password
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: scripts
+          configMap:
+            name: nexus-seed-script
+            defaultMode: 0755
+{{- end }}

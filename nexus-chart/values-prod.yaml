@@ -1,0 +1,97 @@
+# =====================================================================
+# PRODUCTION OVERLAY — values-prod.yaml
+# Apply on top of values.yaml in a production ArgoCD Application:
+#   helm:
+#     valueFiles:
+#       - values.yaml
+#       - values-prod.yaml
+# Do NOT apply this in the demo cluster.
+# =====================================================================
+
+nexus:
+  replicaCount: 1   # OSS — keep 1. With Pro HA licence, raise to 2-3.
+
+  nexus:
+    env:
+      - name: INSTALL4J_ADD_VM_PARAMS
+        value: >-
+          -Xms8g
+          -Xmx8g
+          -XX:MaxDirectMemorySize=16g
+          -XX:+UseG1GC
+          -Djava.util.prefs.userRoot=/nexus-data/javaprefs
+      # PostgreSQL connection — required for Nexus 3.71+ production
+      - name: NEXUS_DATASTORE_NEXUS_JDBCURL
+        valueFrom:
+          secretKeyRef:
+            name: nexus-db
+            key: jdbcUrl
+      - name: NEXUS_DATASTORE_NEXUS_USERNAME
+        valueFrom:
+          secretKeyRef:
+            name: nexus-db
+            key: username
+      - name: NEXUS_DATASTORE_NEXUS_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: nexus-db
+            key: password
+
+  resources:
+    requests:
+      cpu: "4"
+      memory: 16Gi
+    limits:
+      cpu: "8"
+      memory: 24Gi
+
+  persistence:
+    enabled: true
+    storageClass: gp3-encrypted   # or your fast-SSD class
+    storageSize: 200Gi
+
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+  # Network policy — only ingress controller and CI runners may reach Nexus.
+  networkPolicy:
+    enabled: true
+    ingressRules:
+      - from:
+          - namespaceSelector:
+              matchLabels:
+                name: ingress-nginx
+          - namespaceSelector:
+              matchLabels:
+                name: ci-runners
+
+ingress:
+  hosts:
+    ui: nexus.corp.example.com
+    docker: docker.corp.example.com
+  tls:
+    enabled: true
+    secretName: nexus-tls
+    issuerRef:
+      name: letsencrypt-dns01
+      kind: ClusterIssuer
+
+# Production seeding configures real LDAP/SAML, blob stores on S3, etc.
+seed:
+  enabled: true
+  blobStores:
+    - name: artifacts-s3
+      type: s3
+      bucket: my-org-nexus-artifacts
+      region: eu-west-1
+      # IRSA / Workload Identity preferred — no static keys
+  realms:
+    - SamlRealm
+    - LdapRealm
+    - DockerToken
+
+backup:
+  enabled: true
+  schedule: "0 1 * * *"
+  retentionDays: 30

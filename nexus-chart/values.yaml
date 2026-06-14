@@ -1,0 +1,22 @@
+image:
+  repository: sonatype/nexus3
+  tag: "3.93.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+
+persistence:
+  size: 20Gi
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 2Gi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+
+ingress:
+  enabled: true
+  className: nginx

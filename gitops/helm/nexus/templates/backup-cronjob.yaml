@@ -1,0 +1,55 @@
+{{- if .Values.backup.enabled }}
+---
+# Triggers Nexus's built-in 'Admin - Export databases for backup' task via the
+# REST API. Velero (or your snapshot tool) can then snapshot the resulting
+# files alongside the rest of /nexus-data.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nexus-backup-trigger
+  labels:
+    app.kubernetes.io/name: nexus
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: trigger
+              image: curlimages/curl:8.10.1
+              env:
+                - name: NEXUS_URL
+                  value: "http://nexus-nexus-repository-manager:8081"
+                - name: NEXUS_USER
+                  value: "admin"
+                - name: NEXUS_PASS
+                  valueFrom:
+                    secretKeyRef:
+                      name: nexus-secret
+                      key: nexus-admin-password
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  # Find the export task and run it. The task itself is
+                  # provisioned via Nexus 'Tasks' on first install.
+                  TASK_ID=$(curl -fsS -u "$NEXUS_USER:$NEXUS_PASS" \
+                    "$NEXUS_URL/service/rest/v1/tasks" \
+                    | grep -o '"id":"[^"]*"[^}]*"typeId":"db.backup"' \
+                    | head -n1 | cut -d'"' -f4 || true)
+                  if [ -z "${TASK_ID:-}" ]; then
+                    echo "No db.backup task found; create one in the UI: Admin > System > Tasks"
+                    exit 0
+                  fi
+                  curl -fsS -u "$NEXUS_USER:$NEXUS_PASS" \
+                    -X POST "$NEXUS_URL/service/rest/v1/tasks/$TASK_ID/run"
+                  echo "Backup task triggered: $TASK_ID"
+{{- end }}
